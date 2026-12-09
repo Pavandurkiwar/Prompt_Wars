@@ -1,23 +1,38 @@
 import './env.js';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MongoClient } from 'mongodb';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-export const DATA_DIR = path.join(__dirname, 'data');
+export const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+export const DATA_DIR = isServerless
+  ? path.join(os.tmpdir(), 'campusconnect', 'data')
+  : path.join(__dirname, 'data');
 // UPLOAD_DIR can be pointed at a mounted persistent volume on hosts where the
 // application directory is wiped on every deploy (Render disks, Railway
 // volumes, Fly volumes). Without it, uploaded images would disappear.
 export const UPLOAD_DIR = process.env.UPLOAD_DIR
   ? path.resolve(process.env.UPLOAD_DIR)
-  : path.join(__dirname, 'uploads');
+  : (isServerless ? path.join(os.tmpdir(), 'campusconnect', 'uploads') : path.join(__dirname, 'uploads'));
 export const STORE_PATH = path.join(DATA_DIR, 'store.json');
 
 let mongoClient;
 let storeCollection;
+let uploadsCollection;
+let connectPromise = null;
+let ephemeralStore = null;
+let storageMode = 'mongodb';
 let saveQueue = Promise.resolve();
 const STORE_DOCUMENT_ID = 'campusconnect';
+const MIME_BY_EXT = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif'
+};
 
 const ago = (days, hours = 0) => new Date(Date.now() - days * 86400000 - hours * 3600000).toISOString();
 const dateAgo = (days) => new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
@@ -92,32 +107,87 @@ export function loadStore() {
   }
 }
 
+export function getStorageInfo() {
+  if (storageMode === 'ephemeral') {
+    return { mode: 'ephemeral', label: 'Demo (temporary — set MONGODB_URI for persistence)' };
+  }
+  return { mode: 'mongodb', label: 'MongoDB' };
+}
+
+async function readOrInitializeMongoStore() {
+  const existing = await storeCollection.findOne({ _id: STORE_DOCUMENT_ID });
+  if (existing) return normalizeStore(existing);
+
+  const initial = loadStore();
+  await saveStore(initial);
+  console.log('Initialized MongoDB from the local store or demo seed data.');
+  return initial;
+}
+
 export async function connectStore() {
   ensureDirectories();
-  const uri = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/campusconnect';
-  mongoClient = new MongoClient(uri);
-  try {
-    await mongoClient.connect();
-    const database = mongoClient.db(process.env.MONGODB_DB_NAME || 'campusconnect');
-    storeCollection = database.collection('applicationState');
-    const existing = await storeCollection.findOne({ _id: STORE_DOCUMENT_ID });
-    if (existing) return normalizeStore(existing);
+  const configuredUri = process.env.MONGODB_URI?.trim();
 
-    const initial = loadStore();
-    await saveStore(initial);
-    console.log('Initialized MongoDB from the local store or demo seed data.');
-    return initial;
-  } catch (error) {
-    await mongoClient.close();
-    mongoClient = null;
-    storeCollection = null;
-    throw error;
+  // In serverless deployments (e.g. Vercel) without MONGODB_URI configured yet,
+  // avoid hanging on 127.0.0.1:27017 and serve the seed dataset from /tmp.
+  if (isServerless && !configuredUri) {
+    storageMode = 'ephemeral';
+    if (!ephemeralStore) {
+      ephemeralStore = loadStore();
+      if (!fs.existsSync(STORE_PATH)) {
+        fs.writeFileSync(STORE_PATH, JSON.stringify(ephemeralStore, null, 2));
+      }
+    }
+    return structuredClone(ephemeralStore);
   }
+
+  storageMode = 'mongodb';
+  if (storeCollection) {
+    return readOrInitializeMongoStore();
+  }
+  if (connectPromise) {
+    return connectPromise;
+  }
+
+  const uri = configuredUri || 'mongodb://127.0.0.1:27017/campusconnect';
+  connectPromise = (async () => {
+    const client = new MongoClient(uri, {
+      serverSelectionTimeoutMS: isServerless ? 5000 : 30000
+    });
+    try {
+      await client.connect();
+      const database = client.db(process.env.MONGODB_DB_NAME || 'campusconnect');
+      mongoClient = client;
+      storeCollection = database.collection('applicationState');
+      uploadsCollection = database.collection('uploads');
+      return await readOrInitializeMongoStore();
+    } catch (error) {
+      await client.close().catch(() => {});
+      mongoClient = null;
+      storeCollection = null;
+      uploadsCollection = null;
+      throw error;
+    } finally {
+      connectPromise = null;
+    }
+  })();
+
+  return connectPromise;
 }
 
 export function saveStore(store) {
-  if (!storeCollection) throw new Error('MongoDB storage is not connected.');
   const snapshot = structuredClone(normalizeStore(store));
+  if (storageMode === 'ephemeral') {
+    ephemeralStore = snapshot;
+    const save = saveQueue.then(() => {
+      ensureDirectories();
+      fs.writeFileSync(STORE_PATH, JSON.stringify(snapshot, null, 2));
+    });
+    saveQueue = save.catch(() => {});
+    return save;
+  }
+
+  if (!storeCollection) throw new Error('MongoDB storage is not connected.');
   const save = saveQueue.then(() => storeCollection.replaceOne(
     { _id: STORE_DOCUMENT_ID },
     { _id: STORE_DOCUMENT_ID, ...snapshot },
@@ -127,10 +197,79 @@ export function saveStore(store) {
   return save;
 }
 
+function sanitizeUploadName(filename) {
+  const raw = String(filename || '');
+  const safeName = path.basename(raw);
+  if (!safeName || safeName !== raw || safeName === '.' || safeName === '..') {
+    return null;
+  }
+  return safeName;
+}
+
+export async function saveUpload(filename, buffer, contentType) {
+  const safeName = sanitizeUploadName(filename);
+  if (!safeName) throw new Error('Invalid upload filename.');
+
+  ensureDirectories();
+  fs.writeFileSync(path.join(UPLOAD_DIR, safeName), buffer);
+  if (uploadsCollection) {
+    await uploadsCollection.replaceOne(
+      { _id: safeName },
+      { _id: safeName, contentType: contentType || 'application/octet-stream', data: buffer, createdAt: new Date() },
+      { upsert: true }
+    );
+  }
+}
+
+export async function readUpload(filename) {
+  const safeName = sanitizeUploadName(filename);
+  if (!safeName) return null;
+
+  const diskPath = path.join(UPLOAD_DIR, safeName);
+  if (fs.existsSync(diskPath)) {
+    const ext = path.extname(safeName).toLowerCase();
+    return {
+      buffer: fs.readFileSync(diskPath),
+      contentType: MIME_BY_EXT[ext] || 'application/octet-stream'
+    };
+  }
+
+  if (uploadsCollection) {
+    const doc = await uploadsCollection.findOne({ _id: safeName });
+    if (doc?.data) {
+      const buffer = Buffer.isBuffer(doc.data)
+        ? doc.data
+        : Buffer.from(doc.data.buffer || doc.data);
+      return {
+        buffer,
+        contentType: doc.contentType || MIME_BY_EXT[path.extname(safeName).toLowerCase()] || 'application/octet-stream'
+      };
+    }
+  }
+
+  return null;
+}
+
+export async function deleteUpload(filename) {
+  const safeName = sanitizeUploadName(filename);
+  if (!safeName) return;
+
+  const diskPath = path.join(UPLOAD_DIR, safeName);
+  if (fs.existsSync(diskPath)) {
+    fs.unlinkSync(diskPath);
+  }
+  if (uploadsCollection) {
+    await uploadsCollection.deleteOne({ _id: safeName });
+  }
+}
+
 export async function closeStore() {
+  ephemeralStore = null;
+  connectPromise = null;
   if (mongoClient) {
     await mongoClient.close();
     mongoClient = null;
     storeCollection = null;
+    uploadsCollection = null;
   }
 }

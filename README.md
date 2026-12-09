@@ -75,11 +75,17 @@ Then visit `http://localhost:3001`.
 
 ## Deploying
 
-The app deploys as a **single web service**: `npm run build` compiles the React client into `dist/`, and `npm start` serves that build and the API from the same port. There is no separate client host and no CORS setup to maintain.
+### Vercel (frontend + serverless API)
 
-It needs a host that runs a long-lived Node process, plus a MongoDB Atlas database. Vercel is not a fit: serverless functions cannot keep this server running, and they cannot store uploads on local disk.
+`vercel.json` and `api/index.js` allow CampusConnect AI to run directly on Vercel:
 
-### Render (blueprint included)
+- Static React assets build into `dist/` via `npm run build` and are served from Vercel's CDN.
+- `/api/*` and `/uploads/*` requests rewrite to the Express serverless entrypoint at `api/index.js`.
+- In **Vercel Project Settings → Environment Variables**, set `MONGODB_URI` (your MongoDB Atlas connection string, with Atlas Network Access allowing connections from Vercel) for persistent reports and uploaded images, plus `GEMINI_API_KEY` for live Gemini AI analysis. Without `MONGODB_URI`, the Vercel deployment falls back to temporary `/tmp` demo storage seeded with sample records.
+
+### Render / Node hosts (blueprint included)
+
+The app also deploys as a **single web service**: `npm run build` compiles the React client into `dist/`, and `npm start` serves that build and the API from the same port. There is no separate client host and no CORS setup to maintain.
 
 `render.yaml` in the repo root configures the build, start command, health check and environment variables:
 

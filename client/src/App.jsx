@@ -251,7 +251,15 @@ export default function App() {
         api('/health'),api('/dashboard'),api('/items'),api('/matches'),api('/claims'),api(`/notifications?limit=${activityLimitsRef.current.notifications}`),api(`/agents?limit=${activityLimitsRef.current.runs}`),api('/analytics')
       ]);
       setHealth(healthData);setDashboard(dashData);setItems(itemData.items||[]);setMatches(matchData.matches||[]);setClaims(claimData.claims||[]);setNotifications(notifData.notifications||[]);setAgents(agentData.agents||[]);setRuns(agentData.runs||[]);setActivityTotals({ notifications: notifData.total||0, runs: agentData.runsTotal||0 });setNotifUnread(notifData.unread||0);setAnalytics(analyticsData);
-    } catch(error) { notify(`Couldn't load the local API: ${error.message}. Make sure both app services are running.`, 'error'); }
+    } catch(error) {
+      const isLocal = ['localhost', '127.0.0.1'].includes(window.location.hostname);
+      notify(
+        isLocal
+          ? `Couldn't load the local API: ${error.message}. Make sure both app services are running.`
+          : `Couldn't load the CampusConnect API: ${error.message}.`,
+        'error'
+      );
+    }
     finally {setDataLoading(false);}
   },[notify]);
   useEffect(()=>{refresh({initial:true});return()=>{if(toastRef.current)clearTimeout(toastRef.current);};},[refresh]);

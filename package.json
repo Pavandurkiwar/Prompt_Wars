@@ -10,7 +10,7 @@
     "client:dev": "node ./node_modules/vite/bin/vite.js --config client/vite.config.js --host 127.0.0.1",
     "build": "node ./node_modules/vite/bin/vite.js build --config client/vite.config.js",
     "start": "node server/index.js",
-    "check": "node --check server/env.js && node --check server/index.js && node --check server/agents.js && node --check server/store.js",
+    "check": "node --check server/env.js && node --check server/app.js && node --check server/index.js && node --check server/agents.js && node --check server/store.js && node --check api/index.js",
     "eval:matcher": "node eval/run-matcher-eval.mjs",
     "eval:matcher:check": "node eval/run-matcher-eval.mjs --check"
   },

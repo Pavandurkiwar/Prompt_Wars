@@ -6,6 +6,6 @@ import dotenv from 'dotenv';
 // When deployed, the hosting platform's environment variables (PORT,
 // MONGODB_URI, GEMINI_API_KEY, ...) must win over any .env file in the repo,
 // otherwise the platform-injected PORT is ignored and the health check fails.
-const isDeployed = process.env.NODE_ENV === 'production';
+const isDeployed = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
 
 dotenv.config({ override: !isDeployed });
