@@ -6,7 +6,12 @@ import { MongoClient } from 'mongodb';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DATA_DIR = path.join(__dirname, 'data');
-export const UPLOAD_DIR = path.join(__dirname, 'uploads');
+// UPLOAD_DIR can be pointed at a mounted persistent volume on hosts where the
+// application directory is wiped on every deploy (Render disks, Railway
+// volumes, Fly volumes). Without it, uploaded images would disappear.
+export const UPLOAD_DIR = process.env.UPLOAD_DIR
+  ? path.resolve(process.env.UPLOAD_DIR)
+  : path.join(__dirname, 'uploads');
 export const STORE_PATH = path.join(DATA_DIR, 'store.json');
 
 let mongoClient;

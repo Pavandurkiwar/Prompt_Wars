@@ -73,6 +73,45 @@ npm start
 
 Then visit `http://localhost:3001`.
 
+## Deploying
+
+The app deploys as a **single web service**: `npm run build` compiles the React client into `dist/`, and `npm start` serves that build and the API from the same port. There is no separate client host and no CORS setup to maintain.
+
+It needs a host that runs a long-lived Node process, plus a MongoDB Atlas database. Vercel is not a fit: serverless functions cannot keep this server running, and they cannot store uploads on local disk.
+
+### Render (blueprint included)
+
+`render.yaml` in the repo root configures the build, start command, health check and environment variables:
+
+1. Push this repo to GitHub.
+2. In Render, choose **New → Blueprint** and select the repo.
+3. When prompted, paste `MONGODB_URI` (your Atlas connection string) and `GEMINI_API_KEY`. Leave `CLIENT_ORIGIN` blank for a single-origin deploy.
+4. Deploy. Render builds the client, starts the service and checks `/api/health`.
+
+Locally the server binds `127.0.0.1`; with `NODE_ENV=production` it binds `0.0.0.0` so the platform can route to it, and platform variables win over any `.env` file.
+
+### Uploaded images
+
+The free plan has an **ephemeral** filesystem. Report records live in MongoDB and survive restarts, but uploaded photos are lost on each deploy and their URLs then return 404. To keep images, move to a paid instance and uncomment the `disk` block in `render.yaml`; `UPLOAD_DIR` is already wired to `/var/data/uploads`.
+
+### Environment variables
+
+| Variable | Required | Notes |
+| --- | --- | --- |
+| `MONGODB_URI` | yes | Atlas connection string. The local default points at `127.0.0.1`. |
+| `GEMINI_API_KEY` | no | Without it the app runs in explicitly labelled demo mode. |
+| `MONGODB_DB_NAME` | no | Defaults to `campusconnect`. |
+| `PORT` | host | Injected by the platform; do not set it in production. |
+| `UPLOAD_DIR` | no | Point at a persistent volume to keep uploaded images. |
+| `HOST` | no | Defaults to `0.0.0.0` in production, `127.0.0.1` locally. |
+| `CLIENT_ORIGIN` | no | Comma-separated allowlist, only needed if the client is hosted separately. |
+
+Other hosts that run a Node server work the same way — Railway, Fly.io, a VPS with PM2, or any container platform. Set the same variables and run `npm run build` before `npm start`.
+
+### Before making it public
+
+See [Data and security notes](#data-and-security-notes). There is no authentication layer, so anyone with the URL can reach the operator screens.
+
 ## How the agents work
 
 The backend orchestrates named specialist steps whenever a new report is submitted or the workflow is re-run:

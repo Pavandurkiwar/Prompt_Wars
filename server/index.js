@@ -17,6 +17,9 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 const PORT = Number(process.env.PORT || 3001);
+// Cloud hosts (Render, Railway, Fly, containers) route traffic to 0.0.0.0 only.
+// Local development keeps binding to loopback so the dev server is not exposed.
+const HOST = process.env.HOST || (process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1');
 const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
 ensureDirectories();
 
@@ -398,8 +401,8 @@ app.use((error, _req, res, _next) => {
 
 async function startServer() {
   store = await connectStore();
-  const server = app.listen(PORT, '127.0.0.1', () => {
-    console.log(`CampusConnect AI API is running at http://localhost:${PORT}`);
+  const server = app.listen(PORT, HOST, () => {
+    console.log(`CampusConnect AI API is running at http://${HOST}:${PORT}`);
     console.log('Storage: MongoDB (campusconnect.applicationState)');
     console.log(`AI mode: ${aiStatus().mode}${aiStatus().enabled ? ` (${aiStatus().model})` : ' — set GEMINI_API_KEY to enable live image analysis'}`);
   });
