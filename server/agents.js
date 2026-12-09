@@ -80,7 +80,7 @@ export async function answerCampusQuestion(message, items, matches) {
       const response = await gemini.models.generateContent({
         model: modelName,
         contents: `Campus records: ${JSON.stringify(context)}\n\nStudent question: ${message}`,
-        config: { systemInstruction: 'You are CampusConnect AI, an assistant for a university lost-and-found portal. Answer only from the supplied campus records. Never assert that a likely match proves ownership. Do not reveal private contact data. Suggest safe next steps and human verification for claims. If records do not answer, say so.' }
+        config: { systemInstruction: 'You are AURORA AI, an assistant for a university lost-and-found portal. Answer only from the supplied campus records. Never assert that a likely match proves ownership. Do not reveal private contact data. Suggest safe next steps and human verification for claims. If records do not answer, say so.' }
       });
       return { answer: response.text || 'I could not form an answer from the available records.', source: 'gemini' };
     } catch (error) {

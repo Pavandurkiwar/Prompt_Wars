@@ -153,7 +153,7 @@ app.get(['/uploads/:filename', '/api/uploads/:filename'], async (req, res, next)
 });
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, storage: getStorageInfo().label, ...aiStatus(), app: 'CampusConnect AI' });
+  res.json({ ok: true, storage: getStorageInfo().label, ...aiStatus(), app: 'AURORA AI' });
 });
 app.get('/api/dashboard', (req, res) => res.json(stats(req.store)));
 
@@ -480,7 +480,7 @@ export async function startServer() {
   const HOST = process.env.HOST || (process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1');
   await getStore({ fresh: true });
   const server = app.listen(PORT, HOST, () => {
-    console.log(`CampusConnect AI API is running at http://${HOST}:${PORT}`);
+    console.log(`AURORA AI API is running at http://${HOST}:${PORT}`);
     console.log(`Storage: ${getStorageInfo().label} (campusconnect.applicationState)`);
     console.log(`AI mode: ${aiStatus().mode}${aiStatus().enabled ? ` (${aiStatus().model})` : ' — set GEMINI_API_KEY to enable live image analysis'}`);
   });
