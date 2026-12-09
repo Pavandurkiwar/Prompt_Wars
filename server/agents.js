@@ -2,8 +2,9 @@ import './env.js';
 import { GoogleGenAI } from '@google/genai';
 import { randomUUID } from 'node:crypto';
 
-const modelName = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-const gemini = process.env.GEMINI_API_KEY ? new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY }) : null;
+const modelName = process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash';
+const apiKey = process.env.GEMINI_API_KEY?.replace(/^['"]|['"]$/g, '').trim();
+const gemini = apiKey ? new GoogleGenAI({ apiKey }) : null;
 
 export const aiStatus = () => ({ enabled: Boolean(gemini), mode: gemini ? 'live' : 'demo', model: gemini ? modelName : null });
 

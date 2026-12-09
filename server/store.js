@@ -24,7 +24,10 @@ let uploadsCollection;
 let connectPromise = null;
 let ephemeralStore = null;
 let storageMode = 'mongodb';
+let lastMongoError = null;
+let lastMongoAttemptAt = 0;
 let saveQueue = Promise.resolve();
+const MONGO_RETRY_COOLDOWN_MS = 30000;
 const STORE_DOCUMENT_ID = 'campusconnect';
 const MIME_BY_EXT = {
   '.jpg': 'image/jpeg',
@@ -109,9 +112,22 @@ export function loadStore() {
 
 export function getStorageInfo() {
   if (storageMode === 'ephemeral') {
-    return { mode: 'ephemeral', label: 'Demo (temporary — set MONGODB_URI for persistence)' };
+    return { mode: 'ephemeral', label: 'Demo (temporary — set MONGODB_URI for persistence)', dbError: null };
   }
-  return { mode: 'mongodb', label: 'MongoDB' };
+  if (storageMode === 'fallback') {
+    return { mode: 'fallback', label: 'Temporary fallback (MongoDB Atlas unreachable)', dbError: lastMongoError };
+  }
+  return { mode: 'mongodb', label: 'MongoDB', dbError: null };
+}
+
+function getEphemeralFallbackStore() {
+  if (!ephemeralStore) {
+    ephemeralStore = loadStore();
+    if (!fs.existsSync(STORE_PATH)) {
+      fs.writeFileSync(STORE_PATH, JSON.stringify(ephemeralStore, null, 2));
+    }
+  }
+  return structuredClone(ephemeralStore);
 }
 
 async function readOrInitializeMongoStore() {
@@ -124,26 +140,46 @@ async function readOrInitializeMongoStore() {
   return initial;
 }
 
+function resetMongoState() {
+  mongoClient = null;
+  storeCollection = null;
+  uploadsCollection = null;
+}
+
 export async function connectStore() {
   ensureDirectories();
-  const configuredUri = process.env.MONGODB_URI?.trim();
+  const configuredUri = process.env.MONGODB_URI?.replace(/^['"]|['"]$/g, '').trim();
 
   // In serverless deployments (e.g. Vercel) without MONGODB_URI configured yet,
   // avoid hanging on 127.0.0.1:27017 and serve the seed dataset from /tmp.
   if (isServerless && !configuredUri) {
     storageMode = 'ephemeral';
-    if (!ephemeralStore) {
-      ephemeralStore = loadStore();
-      if (!fs.existsSync(STORE_PATH)) {
-        fs.writeFileSync(STORE_PATH, JSON.stringify(ephemeralStore, null, 2));
-      }
-    }
-    return structuredClone(ephemeralStore);
+    lastMongoError = null;
+    return getEphemeralFallbackStore();
+  }
+
+  // If MongoDB recently failed on serverless (for example Atlas IP allowlist / TLS alert 80),
+  // serve the temporary /tmp fallback immediately during cooldown instead of failing every request.
+  if (isServerless && storageMode === 'fallback' && Date.now() - lastMongoAttemptAt < MONGO_RETRY_COOLDOWN_MS) {
+    return getEphemeralFallbackStore();
   }
 
   storageMode = 'mongodb';
   if (storeCollection) {
-    return readOrInitializeMongoStore();
+    try {
+      return await readOrInitializeMongoStore();
+    } catch (error) {
+      console.error('Cached MongoDB connection failed; resetting:', error.message);
+      await mongoClient?.close().catch(() => {});
+      resetMongoState();
+      if (isServerless) {
+        lastMongoError = error.message;
+        lastMongoAttemptAt = Date.now();
+        storageMode = 'fallback';
+        return getEphemeralFallbackStore();
+      }
+      throw error;
+    }
   }
   if (connectPromise) {
     return connectPromise;
@@ -151,21 +187,35 @@ export async function connectStore() {
 
   const uri = configuredUri || 'mongodb://127.0.0.1:27017/campusconnect';
   connectPromise = (async () => {
+    lastMongoAttemptAt = Date.now();
     const client = new MongoClient(uri, {
-      serverSelectionTimeoutMS: isServerless ? 5000 : 30000
+      serverSelectionTimeoutMS: isServerless ? 5000 : 30000,
+      connectTimeoutMS: isServerless ? 5000 : 15000,
+      socketTimeoutMS: isServerless ? 20000 : 45000,
+      maxPoolSize: isServerless ? 5 : 10,
+      minPoolSize: 0,
+      retryWrites: true,
+      retryReads: true,
+      autoSelectFamily: false
     });
     try {
       await client.connect();
-      const database = client.db(process.env.MONGODB_DB_NAME || 'campusconnect');
+      const database = client.db(process.env.MONGODB_DB_NAME?.trim() || 'campusconnect');
       mongoClient = client;
       storeCollection = database.collection('applicationState');
       uploadsCollection = database.collection('uploads');
+      lastMongoError = null;
+      storageMode = 'mongodb';
       return await readOrInitializeMongoStore();
     } catch (error) {
       await client.close().catch(() => {});
-      mongoClient = null;
-      storeCollection = null;
-      uploadsCollection = null;
+      resetMongoState();
+      if (isServerless) {
+        console.error('MongoDB connection failed on serverless; using temporary fallback store:', error.message);
+        lastMongoError = error.message;
+        storageMode = 'fallback';
+        return getEphemeralFallbackStore();
+      }
       throw error;
     } finally {
       connectPromise = null;
@@ -177,7 +227,7 @@ export async function connectStore() {
 
 export function saveStore(store) {
   const snapshot = structuredClone(normalizeStore(store));
-  if (storageMode === 'ephemeral') {
+  if (storageMode === 'ephemeral' || storageMode === 'fallback') {
     ephemeralStore = snapshot;
     const save = saveQueue.then(() => {
       ensureDirectories();

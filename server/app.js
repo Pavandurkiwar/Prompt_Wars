@@ -136,6 +136,23 @@ async function ensureStoreMiddleware(req, _res, next) {
   }
 }
 
+app.get('/api/health', async (_req, res) => {
+  try {
+    await getStore();
+  } catch {
+    // Allow health check to report AI and storage status even if DB is unavailable.
+  }
+  const storageInfo = getStorageInfo();
+  res.json({
+    ok: true,
+    storage: storageInfo.label,
+    storageMode: storageInfo.mode,
+    dbError: storageInfo.dbError || null,
+    ...aiStatus(),
+    app: 'AURORA AI'
+  });
+});
+
 app.use('/api', ensureStoreMiddleware);
 app.use('/uploads', ensureStoreMiddleware);
 app.use('/uploads', express.static(UPLOAD_DIR, { maxAge: '1h', dotfiles: 'deny', immutable: false }));
@@ -152,9 +169,6 @@ app.get(['/uploads/:filename', '/api/uploads/:filename'], async (req, res, next)
   }
 });
 
-app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, storage: getStorageInfo().label, ...aiStatus(), app: 'AURORA AI' });
-});
 app.get('/api/dashboard', (req, res) => res.json(stats(req.store)));
 
 app.get('/api/items', (req, res) => {

@@ -242,8 +242,9 @@ export default function App() {
   const [mobileNav, setMobileNav] = useState(false);
   const toastRef = useRef(null);
   const activityLimitsRef = useRef({ notifications: 20, runs: 25 });
+  const dbWarningShownRef = useRef(false);
 
-  const notify = useCallback((message, kind='success') => {setToast({message,kind});if(toastRef.current)clearTimeout(toastRef.current);toastRef.current=setTimeout(()=>setToast(null),3800);},[]);
+  const notify = useCallback((message, kind='success') => {setToast({message,kind});if(toastRef.current)clearTimeout(toastRef.current);toastRef.current=setTimeout(()=>setToast(null),kind==='success'?3800:6500);},[]);
   const refresh = useCallback(async ({initial=false}={}) => {
     if(initial)setDataLoading(true);
     try {
@@ -251,6 +252,13 @@ export default function App() {
         api('/health'),api('/dashboard'),api('/items'),api('/matches'),api('/claims'),api(`/notifications?limit=${activityLimitsRef.current.notifications}`),api(`/agents?limit=${activityLimitsRef.current.runs}`),api('/analytics')
       ]);
       setHealth(healthData);setDashboard(dashData);setItems(itemData.items||[]);setMatches(matchData.matches||[]);setClaims(claimData.claims||[]);setNotifications(notifData.notifications||[]);setAgents(agentData.agents||[]);setRuns(agentData.runs||[]);setActivityTotals({ notifications: notifData.total||0, runs: agentData.runsTotal||0 });setNotifUnread(notifData.unread||0);setAnalytics(analyticsData);
+      if (healthData?.dbError && !dbWarningShownRef.current) {
+        dbWarningShownRef.current = true;
+        const hint = /alert number 80|SSL|tlsv1/i.test(healthData.dbError)
+          ? 'In MongoDB Atlas -> Network Access, add 0.0.0.0/0 for Vercel.'
+          : 'Check MONGODB_URI and Atlas Network Access.';
+        notify(`MongoDB Atlas unreachable (${hint}) Running in temporary demo storage.`, 'info');
+      }
     } catch(error) {
       const isLocal = ['localhost', '127.0.0.1'].includes(window.location.hostname);
       notify(
