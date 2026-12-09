@@ -1,11 +1,11 @@
-import 'dotenv/config';
-import OpenAI from 'openai';
+import './env.js';
+import { GoogleGenAI } from '@google/genai';
 import { randomUUID } from 'node:crypto';
 
-const modelName = process.env.OPENAI_VISION_MODEL || 'gpt-4.1-mini';
-const openai = process.env.OPENAI_API_KEY ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY }) : null;
+const modelName = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+const gemini = process.env.GEMINI_API_KEY ? new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY }) : null;
 
-export const aiStatus = () => ({ enabled: Boolean(openai), mode: openai ? 'live' : 'demo', model: openai ? modelName : null });
+export const aiStatus = () => ({ enabled: Boolean(gemini), mode: gemini ? 'live' : 'demo', model: gemini ? modelName : null });
 
 function cleanJson(text) {
   const raw = String(text || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
@@ -55,34 +55,38 @@ export function demoIdentify({ filename = '', title = '', description = '', cate
 }
 
 export async function identifyImage(buffer, mimetype, filename, hints = {}) {
-  if (!openai) return { ...demoIdentify({ filename, ...hints }), warning: 'Live AI is not configured. Demo analysis uses text hints, not computer vision.' };
+  if (!gemini) return { ...demoIdentify({ filename, ...hints }), warning: 'Live AI is not configured. Demo analysis uses text hints, not computer vision.' };
   const base64 = buffer.toString('base64');
   const prompt = `You are the Visual Identification Agent for a university lost-and-found platform. Inspect the uploaded object photo. Do not identify people. If it shows an ID card, document, screen, address, barcode, or personal information, do not transcribe or reveal sensitive contents; describe only the generic object and non-sensitive visible attributes. Be conservative: do not invent a brand or model. Return JSON only with this schema: {"title":"short useful item title","category":"one of Electronics|Books & Stationery|Bags & Backpacks|Clothing|ID Cards & Documents|Keys|Wallets & Money|Jewelry & Watches|Sports Equipment|Other","object":"generic object type","color":"main visible color or uncertain","brand":null,"visibleFeatures":["up to 5 observable features"],"visualSummary":"one sentence visual description","keywords":["up to 12 descriptive words"],"confidence":0.0}. User hints: title=${hints.title || 'not supplied'}; description=${hints.description || 'not supplied'}; current category=${hints.category || 'not selected'}. Image filename: ${filename}.`;
-  const response = await openai.responses.create({
+  const response = await gemini.models.generateContent({
     model: modelName,
-    input: [{ role: 'user', content: [
-      { type: 'input_text', text: prompt },
-      { type: 'input_image', image_url: `data:${mimetype};base64,${base64}`, detail: 'high' }
-    ] }]
+    contents: [{ role: 'user', parts: [
+      { text: prompt },
+      { inlineData: { mimeType: mimetype, data: base64 } }
+    ] }],
+    config: { responseMimeType: 'application/json' }
   });
-  const result = cleanJson(response.output_text);
-  return { ...result, source: 'openai', confidence: Math.max(0, Math.min(1, Number(result.confidence) || 0.65)) };
+  const result = cleanJson(response.text);
+  return { ...result, source: 'gemini', confidence: Math.max(0, Math.min(1, Number(result.confidence) || 0.65)) };
 }
 
 export async function answerCampusQuestion(message, items, matches) {
-  if (openai) {
+  if (gemini) {
     const context = {
       reports: items.slice(0, 80).map(({ id, type, title, category, description, location, itemDate, status }) => ({ id, type, title, category, description, location, itemDate, status })),
       topCandidateMatches: matches.slice(0, 12).map(({ lostItem, foundItem, score, reasons }) => ({ lost: lostItem?.title, found: foundItem?.title, score, reasons }))
     };
-    const response = await openai.responses.create({
-      model: modelName,
-      input: [
-        { role: 'system', content: 'You are CampusConnect AI, an assistant for a university lost-and-found portal. Answer only from the supplied campus records. Never assert that a likely match proves ownership. Do not reveal private contact data. Suggest safe next steps and human verification for claims. If records do not answer, say so.' },
-        { role: 'user', content: `Campus records: ${JSON.stringify(context)}\n\nStudent question: ${message}` }
-      ]
-    });
-    return { answer: response.output_text || 'I could not form an answer from the available records.', source: 'openai' };
+    try {
+      const response = await gemini.models.generateContent({
+        model: modelName,
+        contents: `Campus records: ${JSON.stringify(context)}\n\nStudent question: ${message}`,
+        config: { systemInstruction: 'You are CampusConnect AI, an assistant for a university lost-and-found portal. Answer only from the supplied campus records. Never assert that a likely match proves ownership. Do not reveal private contact data. Suggest safe next steps and human verification for claims. If records do not answer, say so.' }
+      });
+      return { answer: response.text || 'I could not form an answer from the available records.', source: 'gemini' };
+    } catch (error) {
+      // A missing key, exhausted quota or network failure must not break the assistant.
+      console.error('Assistant model call failed; answering from local rules:', error.message);
+    }
   }
   const terms = String(message).toLowerCase().split(/[^a-z0-9]+/).filter((word) => word.length > 2);
   const found = items.filter((item) => `${item.title} ${item.description} ${item.category} ${item.location}`.toLowerCase().split(/[^a-z0-9]+/).some((word) => terms.includes(word))).slice(0, 4);
@@ -94,7 +98,7 @@ export async function answerCampusQuestion(message, items, matches) {
     return { answer: `I found ${found.length} report${found.length === 1 ? '' : 's'} with related keywords:\n${found.map((item) => `• ${item.title} — ${item.type} · ${item.location} · ${item.status}`).join('\n')}\n\nThese are keyword suggestions, not verified identity matches. Open a report to submit a claim for human review.`, source: 'rules' };
   }
   const top = matches.slice(0, 3);
-  return { answer: `I am running in Demo Mode, so I can search the current reports but cannot do live model reasoning until an API key is configured. Try including an item type, color, category, or campus location. ${top.length ? `There are ${top.length} possible match pair(s) available in the Matches view.` : ''}`, source: 'rules' };
+  return { answer: `Live model reasoning is not available right now, so I searched the current reports locally. Try including an item type, color, category, or campus location. ${top.length ? `There are ${top.length} possible match pair(s) available in the Matches view.` : ''}`, source: 'rules' };
 }
 
 function words(value) {
@@ -163,17 +167,24 @@ export function appendAgentRun(store, { agent, status = 'completed', summary, so
   return run;
 }
 
+export function appendNotification(store, notification) {
+  const entry = { id: randomUUID(), read: false, createdAt: new Date().toISOString(), ...notification };
+  store.notifications.unshift(entry);
+  store.notifications = store.notifications.slice(0, 200);
+  return entry;
+}
+
 export function createAgentPipeline(store, currentItem) {
   const start = Date.now();
   const matches = findMatches(store.items).filter((match) => match.lostItemId === currentItem.id || match.foundItemId === currentItem.id);
   const high = matches.filter((match) => match.score >= 45);
-  appendAgentRun(store, { agent: 'Visual Identification Agent', summary: currentItem.aiAttributes?.source === 'openai' ? `Live vision analysis identified ${currentItem.aiAttributes.object || currentItem.title} and extracted visual attributes.` : `Demo attribute extraction prepared ${currentItem.aiAttributes?.keywords?.length || 0} searchable hints. Configure OPENAI_API_KEY for live image understanding.`, source: currentItem.aiAttributes?.source || 'demo', durationMs: Math.min(1900, Date.now() - start), metadata: { itemId: currentItem.id, confidence: currentItem.aiAttributes?.confidence || null } });
+  appendAgentRun(store, { agent: 'Visual Identification Agent', summary: currentItem.aiAttributes?.source === 'gemini' ? `Live vision analysis identified ${currentItem.aiAttributes.object || currentItem.title} and extracted visual attributes.` : `Demo attribute extraction prepared ${currentItem.aiAttributes?.keywords?.length || 0} searchable hints. Configure GEMINI_API_KEY for live image understanding.`, source: currentItem.aiAttributes?.source || 'demo', durationMs: Math.min(1900, Date.now() - start), metadata: { itemId: currentItem.id, confidence: currentItem.aiAttributes?.confidence || null } });
   appendAgentRun(store, { agent: 'Matchmaking Agent', summary: `Compared this report with opposite-type records and ranked ${matches.length} possible match(es).`, source: aiStatus().mode === 'live' ? 'hybrid' : 'demo', durationMs: 90 + matches.length * 13, metadata: { itemId: currentItem.id, candidateCount: matches.length, highPriorityCount: high.length } });
   for (const match of high.slice(0, 3)) {
     const other = match.lostItemId === currentItem.id ? match.foundItem : match.lostItem;
     const exists = store.notifications.some((notification) => notification.kind === 'match' && notification.itemId === other.id && notification.message.includes(currentItem.title));
     if (!exists) {
-      store.notifications.unshift({ id: randomUUID(), title: 'Possible recovery match', message: `Your report may match “${currentItem.title}”. Similarity score: ${match.score}% (not proof of ownership).`, kind: 'match', read: false, createdAt: new Date().toISOString(), itemId: other.id });
+      appendNotification(store, { title: 'Possible recovery match', message: `Your report may match “${currentItem.title}”. Similarity score: ${match.score}% (not proof of ownership).`, kind: 'match', read: false, createdAt: new Date().toISOString(), itemId: other.id });
     }
   }
   appendAgentRun(store, { agent: 'Recovery Workflow Agent', summary: high.length ? `Prepared ${high.length} recovery notification(s); all matches remain suggestions until the owner confirms.` : 'No high-confidence candidate met the notification threshold; the report remains searchable.', durationMs: 100, metadata: { itemId: currentItem.id, notificationsPrepared: high.length } });
@@ -185,7 +196,7 @@ export function createAgentPipeline(store, currentItem) {
 }
 
 export async function assessClaim(item, claim) {
-  if (!openai) {
+  if (!gemini) {
     const keyTerms = words(`${item.description} ${item.aiAttributes?.visibleFeatures?.join(' ') || ''}`);
     const answerTerms = words(claim.verificationAnswer);
     let hits = 0;
@@ -194,7 +205,7 @@ export async function assessClaim(item, claim) {
     return { confidence, note: 'Demo-mode heuristic only; it does not verify ownership. Owner/staff review required.', source: 'demo', flags: ['Human review required'] };
   }
   const prompt = `Assess a lost-and-found claim for triage only, not automatic approval. Compare the private item description and AI-visible attributes with the claimant answer. A weak answer does not prove fraud; avoid sensitive inference. Return JSON only: {"confidence":0.0,"note":"short evidence summary","flags":["..." ]}. Never recommend automatic approval. Item title: ${item.title}. Item category: ${item.category}. Private owner description: ${item.description}. Non-sensitive object attributes: ${JSON.stringify(item.aiAttributes || {})}. Claimant answer: ${claim.verificationAnswer}.`;
-  const response = await openai.responses.create({ model: modelName, input: prompt });
-  const result = cleanJson(response.output_text);
-  return { confidence: Math.max(0, Math.min(1, Number(result.confidence) || 0.5)), note: result.note || 'Needs review.', flags: Array.isArray(result.flags) ? result.flags.slice(0, 5) : ['Human review required'], source: 'openai' };
+  const response = await gemini.models.generateContent({ model: modelName, contents: prompt, config: { responseMimeType: 'application/json' } });
+  const result = cleanJson(response.text);
+  return { confidence: Math.max(0, Math.min(1, Number(result.confidence) || 0.5)), note: result.note || 'Needs review.', flags: Array.isArray(result.flags) ? result.flags.slice(0, 5) : ['Human review required'], source: 'gemini' };
 }

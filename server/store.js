@@ -1,3 +1,4 @@
+import './env.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -39,7 +40,7 @@ export function createSeedStore() {
     items,
     claims: [
       { id: 'demo-claim-1', itemId: 'demo-item-2', claimantName: 'Aarav Menon', claimantEmail: 'aarav.demo@campus.edu', verificationAnswer: 'It has a small green indicator light.', status: 'pending', createdAt: ago(0, 5), assessment: { confidence: 0.74, note: 'Potential match; ask owner to confirm a private detail.', source: 'demo' } },
-      { id: 'demo-claim-2', itemId: 'demo-item-4', claimantName: 'Nisha Varma', claimantEmail: 'nisha.demo@campus.edu', verificationAnswer: 'Mine has a scratch near the lower edge.', status: 'pending', createdAt: ago(0, 3), assessment: { confidence: 0.8, note: 'Description contains a distinguishing feature; human confirmation required.', source: 'demo' } }
+      { id: 'demo-claim-2', itemId: 'demo-item-2', claimantName: 'Nisha Varma', claimantEmail: 'nisha.demo@campus.edu', verificationAnswer: 'Mine has a scratch near the lower edge.', status: 'pending', createdAt: ago(0, 3), assessment: { confidence: 0.8, note: 'Description contains a distinguishing feature; human confirmation required.', source: 'demo' } }
     ],
     matchReviews: [],
     notifications: [

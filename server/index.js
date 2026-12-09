@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import './env.js';
 import express from 'express';
 import cors from 'cors';
 import multer from 'multer';
@@ -11,7 +11,7 @@ import {
 } from './store.js';
 import {
   aiStatus, identifyImage, demoIdentify, findMatches, createAgentPipeline,
-  appendAgentRun, answerCampusQuestion, assessClaim
+  appendAgentRun, appendNotification, answerCampusQuestion, assessClaim
 } from './agents.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -47,6 +47,10 @@ const persist = async () => {
 };
 const now = () => new Date().toISOString();
 const safeText = (value, max = 2000) => String(value ?? '').trim().slice(0, max);
+const pageQuery = (req, defaultLimit, maxLimit = 100) => ({
+  limit: Math.min(maxLimit, Math.max(1, Number(req.query.limit) || defaultLimit)),
+  offset: Math.max(0, Number(req.query.offset) || 0)
+});
 const notFound = (res) => res.status(404).json({ error: 'That record could not be found.' });
 const itemById = (id) => store.items.find((item) => item.id === id);
 const publicItem = (item) => {
@@ -80,7 +84,14 @@ function stats() {
 
 async function analyzeSafely(file, hints) {
   try {
-    if (!file) return { attributes: demoIdentify(hints), warning: aiStatus().enabled ? null : 'No image provided.' };
+    if (!file) {
+      return {
+        attributes: demoIdentify(hints),
+        warning: aiStatus().enabled
+          ? 'No photo was attached, so this report was saved with text-only attributes instead of live image analysis. Add a photo and run visual identification again to improve matching.'
+          : 'No photo was attached, so this report was saved with rule-based text attributes. Add a photo and an API key for live image understanding.'
+      };
+    }
     const attributes = await identifyImage(file.buffer, file.mimetype, file.originalname, hints);
     return { attributes, warning: attributes.warning || null };
   } catch (error) {
@@ -120,13 +131,13 @@ app.post('/api/ai/identify', imageUpload.single('image'), async (req, res) => {
   const result = await analyzeSafely(req.file, hints);
   appendAgentRun(store, {
     agent: 'Visual Identification Agent',
-    summary: result.attributes.source === 'openai' ? `Live model analyzed an uploaded photo and proposed “${result.attributes.title || result.attributes.object || 'an item'}”.` : 'Demo analysis used available text hints. Configure an API key for real image understanding.',
+    summary: result.attributes.source === 'gemini' ? `Live model analyzed an uploaded photo and proposed “${result.attributes.title || result.attributes.object || 'an item'}”.` : 'Demo analysis used available text hints. Configure an API key for real image understanding.',
     source: result.attributes.source,
     durationMs: 0,
     metadata: { preview: true, warning: result.warning || null }
   });
   await persist();
-  res.json({ attributes: result.attributes, mode: result.attributes.source === 'openai' ? 'live' : 'demo', warning: result.warning });
+  res.json({ attributes: result.attributes, mode: result.attributes.source === 'gemini' ? 'live' : 'demo', warning: result.warning });
 });
 
 app.post('/api/items', imageUpload.single('image'), async (req, res) => {
@@ -165,7 +176,7 @@ app.post('/api/items', imageUpload.single('image'), async (req, res) => {
   store.items.unshift(item);
   const matchCandidates = createAgentPipeline(store, item);
   await persist();
-  res.status(201).json({ item: publicItem(item), candidates: matchCandidates.slice(0, 5).map((match) => ({ ...match, lostItem: publicItem(match.lostItem), foundItem: publicItem(match.foundItem) })), warning: analysis.warning, mode: aiAttributes.source === 'openai' ? 'live' : 'demo' });
+  res.status(201).json({ item: publicItem(item), candidates: matchCandidates.slice(0, 5).map((match) => ({ ...match, lostItem: publicItem(match.lostItem), foundItem: publicItem(match.foundItem) })), warning: analysis.warning, mode: aiAttributes.source === 'gemini' ? 'live' : 'demo' });
 });
 
 app.post('/api/items/:id/reprocess', async (req, res) => {
@@ -221,7 +232,7 @@ app.post('/api/matches/:lostId/:foundId/review', async (req, res) => {
     // This endpoint is an explicit human-review action. Only then are reports closed as recovered.
     lost.status = 'closed';
     found.status = 'claimed';
-    store.notifications.unshift({ id: randomUUID(), title: 'Recovery marked resolved', message: `A reviewer confirmed the hand-off for “${lost.title}” and “${found.title}”.`, kind: 'recovery', read: false, createdAt: now(), itemId: lost.id });
+    appendNotification(store, { id: randomUUID(), title: 'Recovery marked resolved', message: `A reviewer confirmed the hand-off for “${lost.title}” and “${found.title}”.`, kind: 'recovery', read: false, createdAt: now(), itemId: lost.id });
   }
   await persist();
   res.json({ ok: true, status });
@@ -250,7 +261,7 @@ app.post('/api/claims', async (req, res) => {
   try { claim.assessment = await assessClaim(item, claim); }
   catch (error) { claim.assessment = { confidence: 0.5, note: `AI assessment unavailable: ${error.message}. Human review required.`, flags: ['Review required'], source: 'fallback' }; }
   store.claims.unshift(claim);
-  store.notifications.unshift({ id: randomUUID(), title: 'New claim requires review', message: `${claimantName} submitted a claim on “${item.title}”. AI advice is triage only; review privately.`, kind: 'claim', read: false, createdAt: now(), itemId: item.id });
+  appendNotification(store, { id: randomUUID(), title: 'New claim requires review', message: `${claimantName} submitted a claim on “${item.title}”. AI advice is triage only; review privately.`, kind: 'claim', read: false, createdAt: now(), itemId: item.id });
   appendAgentRun(store, { agent: 'Claim Safety Agent', summary: `Assessed a new claim on “${item.title}” and left it pending human review.`, source: claim.assessment.source || 'demo', durationMs: 0, metadata: { claimId: claim.id, confidence: claim.assessment.confidence } });
   await persist();
   res.status(201).json({ claim: { ...claim, item: publicItem(item) } });
@@ -266,17 +277,22 @@ app.patch('/api/claims/:id', async (req, res) => {
   const item = itemById(claim.itemId);
   if (status === 'approved' && item) {
     item.status = 'claimed';
-    store.notifications.unshift({ id: randomUUID(), title: 'Claim approved', message: `A reviewer approved the claim for “${item.title}”. Coordinate a safe hand-off.`, kind: 'recovery', read: false, createdAt: now(), itemId: item.id });
-    store.notifications.unshift({ id: randomUUID(), title: 'Your claim was approved', message: `Your claim for “${item.title}” was approved. Coordinate a safe hand-off with campus staff.`, kind: 'claim', read: false, createdAt: now(), itemId: item.id, audience: claim.claimantEmail });
+    appendNotification(store, { id: randomUUID(), title: 'Claim approved', message: `A reviewer approved the claim for “${item.title}”. Coordinate a safe hand-off.`, kind: 'recovery', read: false, createdAt: now(), itemId: item.id });
+    appendNotification(store, { id: randomUUID(), title: 'Your claim was approved', message: `Your claim for “${item.title}” was approved. Coordinate a safe hand-off with campus staff.`, kind: 'claim', read: false, createdAt: now(), itemId: item.id, audience: claim.claimantEmail });
   } else if (item) {
-    store.notifications.unshift({ id: randomUUID(), title: 'Claim decision recorded', message: `A reviewer recorded a decision on a claim for “${item.title}”.`, kind: 'claim', read: false, createdAt: now(), itemId: item.id });
+    appendNotification(store, { id: randomUUID(), title: 'Claim decision recorded', message: `A reviewer recorded a decision on a claim for “${item.title}”.`, kind: 'claim', read: false, createdAt: now(), itemId: item.id });
   }
   appendAgentRun(store, { agent: 'Recovery Workflow Agent', summary: `Human reviewer ${status} a claim for “${item?.title || 'an item'}”.`, metadata: { claimId: claim.id, status } });
   await persist();
   res.json({ claim: { ...claim, item: publicItem(item) } });
 });
 
-app.get('/api/notifications', (_req, res) => res.json({ notifications: [...store.notifications].sort((a, b) => b.createdAt.localeCompare(a.createdAt)) }));
+app.get('/api/notifications', (req, res) => {
+  const { limit, offset } = pageQuery(req, 20);
+  const all = [...store.notifications].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const page = all.slice(offset, offset + limit);
+  res.json({ notifications: page, count: page.length, total: all.length, unread: all.filter((entry) => !entry.read).length, hasMore: offset + page.length < all.length, nextOffset: offset + page.length });
+});
 app.post('/api/notifications/:id/read', async (req, res) => {
   const notification = store.notifications.find((entry) => entry.id === req.params.id);
   if (!notification) return notFound(res);
@@ -285,7 +301,7 @@ app.post('/api/notifications/:id/read', async (req, res) => {
   res.json({ notification });
 });
 
-app.get('/api/agents', (_req, res) => {
+app.get('/api/agents', (req, res) => {
   const agents = [
     { id: 'visual', name: 'Visual Identification Agent', role: 'Understands uploaded object photos and extracts visible attributes.', icon: 'scan-search', color: 'violet' },
     { id: 'match', name: 'Matchmaking Agent', role: 'Ranks lost/found candidates from visual attributes, language, date and location.', icon: 'git-compare', color: 'blue' },
@@ -293,7 +309,13 @@ app.get('/api/agents', (_req, res) => {
     { id: 'safety', name: 'Claim Safety Agent', role: 'Summarizes claim evidence while keeping a human in control.', icon: 'shield-check', color: 'amber' },
     { id: 'campus', name: 'Campus Intelligence Agent', role: 'Summarizes campus activity and reports location trends.', icon: 'chart-no-axes-combined', color: 'rose' }
   ];
-  res.json({ agents, runs: store.agentRuns.slice(0, 80), mode: aiStatus() });
+  const { limit, offset } = pageQuery(req, 25);
+  const page = store.agentRuns.slice(offset, offset + limit);
+  res.json({
+    agents, runs: page, runsTotal: store.agentRuns.length,
+    runsHasMore: offset + page.length < store.agentRuns.length,
+    nextRunsOffset: offset + page.length, mode: aiStatus()
+  });
 });
 
 app.post('/api/agents/run', async (req, res) => {
@@ -379,7 +401,7 @@ async function startServer() {
   const server = app.listen(PORT, '127.0.0.1', () => {
     console.log(`CampusConnect AI API is running at http://localhost:${PORT}`);
     console.log('Storage: MongoDB (campusconnect.applicationState)');
-    console.log(`AI mode: ${aiStatus().mode}${aiStatus().enabled ? ` (${aiStatus().model})` : ' — set OPENAI_API_KEY to enable live image analysis'}`);
+    console.log(`AI mode: ${aiStatus().mode}${aiStatus().enabled ? ` (${aiStatus().model})` : ' — set GEMINI_API_KEY to enable live image analysis'}`);
   });
 
   const shutdown = () => server.close(async () => {

@@ -13,7 +13,7 @@
 - **Campus Intelligence Agent** that summarizes report locations and categories.
 - **Claim review queue**, manual match review states, notifications, campus analytics, execution history and a data-grounded assistant panel.
 - **MongoDB persistence** in the `campusconnect` database; uploaded photographs are stored in `server/uploads/`. Existing JSON data is imported automatically when the database is empty. Example records appear automatically on first run.
-- **Demo mode** works without an AI key, using seed data and transparent rule-based analysis/matching. Live image understanding and natural-language assistant responses are enabled when an OpenAI API key is configured.
+- **Demo mode** works without an AI key, using seed data and transparent rule-based analysis/matching. Live image understanding and natural-language assistant responses are enabled when a Google Gemini API key is configured.
 
 ## Requirements
 
@@ -22,7 +22,7 @@
 - MongoDB Community Server running locally, or a MongoDB Atlas connection URI
 - MongoDB Compass (optional; use it to view the database)
 - Internet access when first installing dependencies
-- Optional: an OpenAI API key for live image analysis and model-backed assistant/claim triage
+- Optional: a Google Gemini API key for live image analysis and model-backed assistant/claim triage
 
 ## Run locally
 
@@ -46,7 +46,7 @@
    cp .env.example .env
    ```
 
-   Edit `.env` and set `OPENAI_API_KEY`. Keep this key server-side and never commit the real `.env` file. The default vision model can be changed with `OPENAI_VISION_MODEL`.
+   Edit `.env` and set `GEMINI_API_KEY`. Keep this key server-side and never commit the real `.env` file. The model can be changed with `GEMINI_MODEL` (default `gemini-2.5-flash`).
 
 5. Make sure MongoDB is running. The default connection is `mongodb://127.0.0.1:27017/campusconnect`. To use another local instance or Atlas, set `MONGODB_URI` in `.env`; optionally set `MONGODB_DB_NAME` to select the database. Keep database credentials private.
 
@@ -113,6 +113,16 @@ campusconnect-ai/
 └── README.md
 ```
 
-## Suggested final-project evaluation
+## Matcher evaluation
 
-Build a small test set with known lost/found pairs and unrelated reports. Measure top-1 match accuracy, Recall@5, false-match rate, median workflow runtime, and human-confirmed recovery rate. Label the current scores as candidate-ranking scores—not calibrated probabilities. Compare the matcher with a keyword-only baseline and report both correct matches and false positives.
+`eval/dataset.json` is a synthetic, labelled test set: 10 known lost/found pairs plus unrelated reports that share confusable features (other black cases, other backpacks, other notebooks). It contains no real student data. Run:
+
+```bash
+npm run eval:matcher
+```
+
+The runner scores the real `findMatches` implementation and a keyword-only baseline (title + description token Jaccard) over the same candidates, prints a comparison, and writes `eval/results.json`. It reports top-1 accuracy, Recall@5, surfaced-pair recall and precision, false-match rate at the 45-point notification threshold, and median matcher runtime.
+
+Use `npm run eval:matcher:check` in CI. It runs the same evaluation and exits non-zero when a metric falls outside the bounds in `eval/thresholds.json` (minimum accuracy/recall/precision, maximum false-match rate and runtime), printing a PASS/FAIL line per metric.
+
+Two caveats: the scores are candidate-ranking scores, not calibrated probabilities of ownership; and human-confirmed recovery rate cannot be measured offline, because it depends on reviewer decisions in the running app. The dataset is small and synthetic, so treat these numbers as a regression baseline rather than a benchmark.
